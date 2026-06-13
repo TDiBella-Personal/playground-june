@@ -146,14 +146,15 @@
 </div>
 
 <div class="hint" id="hint">
-  <b>Move</b> to push particles · <b>Click</b> for a vortex · <b>H</b> hides panel · <b>Space</b> pauses
+  <b>Move</b> to push particles · <b>Click</b> for a black hole · <b>H</b> hides panel · <b>Space</b> pauses
 </div>
 
 <script>
 /* ------------------------------------------------------------------ *
  * Flowfield — an interactive Perlin-noise particle system.
  * Single file, no dependencies. Particles ride a slowly-evolving
- * vector field; the mouse perturbs it and clicks spawn vortices.
+ * vector field; the mouse perturbs it and clicks spawn black holes.
+ * Rare photon torpedoes streak across, obeying the same flow rules.
  * ------------------------------------------------------------------ */
 
 // --- Minimal 3D Perlin/simplex-ish value noise --------------------
@@ -246,7 +247,19 @@ const state = {
 
 let particles = [];
 const mouse = { x: -9999, y: -9999, active: false, vx: 0, vy: 0, px: 0, py: 0 };
-const vortices = []; // {x,y,life,strength}
+const blackHoles = [];  // {x, y, born} → grows, holds 5s, shrinks away
+const torpedoes = [];   // {x, y, vx, vy, born}
+let nextTorpedo = 0;    // timestamp (ms) for the next photon-torpedo launch
+
+// interaction tuning
+const MOUSE_R2 = 46000;   // swipe influence radius²  (≈214px)
+const MOUSE_FORCE = 0.16; // swipe influence strength  (more influential)
+
+// black-hole lifecycle (seconds) + physics
+const BH_GROW = 0.35, BH_HOLD = 5.0, BH_SHRINK = 0.8;
+const BH_MAX_R = 30;      // event-horizon radius at full size
+const BH_REACH = 300;     // gravitational influence radius
+const BH_STRENGTH = 1.15; // pull strength
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -279,12 +292,126 @@ function rebuildParticles() {
 }
 
 // --- Simulation step ---------------------------------------------
+// Shared motion rules: 3D-noise flow + swipe push + black-hole gravity.
+// Writes resulting velocity into `out`. Used by BOTH particles and torpedoes.
+const _f = { vx: 0, vy: 0 };
+function fieldForce(x, y, out) {
+  const s = state.scale;
+  const angle = Perlin.noise(x * s, y * s, state.z) * Math.PI * 2.2;
+  let vx = Math.cos(angle), vy = Math.sin(angle);
+
+  // swipe push
+  if (mouse.active) {
+    const dx = x - mouse.x, dy = y - mouse.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < MOUSE_R2) {
+      const f = (1 - d2 / MOUSE_R2) * MOUSE_FORCE;
+      vx += mouse.vx * f; vy += mouse.vy * f;
+    }
+  }
+
+  // black holes: strong inward gravity + a little frame-dragging swirl
+  for (let v = 0; v < blackHoles.length; v++) {
+    const bh = blackHoles[v];
+    const dx = x - bh.x, dy = y - bh.y;
+    const d2 = dx * dx + dy * dy;
+    const R = bh.reach;
+    if (d2 < R * R) {
+      const d = Math.sqrt(d2) + 0.001;
+      const pull = (1 - d / R) * bh.strength;
+      vx += (-dx / d) * pull * 2.4 + (-dy / d) * pull * 0.8;
+      vy += (-dy / d) * pull * 2.4 + (dx / d) * pull * 0.8;
+    }
+  }
+
+  out.vx = vx; out.vy = vy;
+}
+
+// Animate a black hole's size/strength from its age (grow → hold 5s → shrink).
+function updateBlackHole(bh, now) {
+  const age = (now - bh.born) / 1000;
+  let sc;
+  if (age < BH_GROW) sc = 1 - Math.pow(1 - age / BH_GROW, 3);   // ease-out grow-in
+  else if (age < BH_GROW + BH_HOLD) sc = 1;                     // hold full size 5s
+  else {
+    const t = (age - BH_GROW - BH_HOLD) / BH_SHRINK;            // shrink away
+    sc = t >= 1 ? 0 : 1 - t * t;
+  }
+  bh.radius = BH_MAX_R * sc;
+  bh.reach = BH_REACH * sc;
+  bh.strength = BH_STRENGTH * sc;
+  bh.dead = age >= BH_GROW + BH_HOLD + BH_SHRINK;
+}
+
+function drawBlackHole(bh) {
+  const r = bh.radius;
+  if (r < 0.5) return;
+  // accretion glow
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(bh.x, bh.y, r * 0.7, bh.x, bh.y, r * 3.4);
+  g.addColorStop(0, 'rgba(140,180,255,0.40)');
+  g.addColorStop(0.35, 'rgba(150,90,255,0.20)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(bh.x, bh.y, r * 3.4, 0, 7); ctx.fill();
+  // bright photon ring hugging the horizon
+  ctx.lineWidth = Math.max(1, r * 0.14);
+  ctx.strokeStyle = 'rgba(200,215,255,0.55)';
+  ctx.beginPath(); ctx.arc(bh.x, bh.y, r * 1.05, 0, 7); ctx.stroke();
+  // event horizon — a pure black void
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(bh.x, bh.y, r, 0, 7); ctx.fill();
+}
+
+// Photon torpedo — a rare, fast, glowing red-orange projectile.
+function launchTorpedo() {
+  const edge = Math.random() * 4 | 0;   // start just off a random edge
+  let x, y;
+  if (edge === 0) { x = -20; y = Math.random() * H; }
+  else if (edge === 1) { x = W + 20; y = Math.random() * H; }
+  else if (edge === 2) { x = Math.random() * W; y = -20; }
+  else { x = Math.random() * W; y = H + 20; }
+  const a = Math.atan2(H / 2 - y, W / 2 - x) + (Math.random() - 0.5) * 0.8;
+  torpedoes.push({ x, y, vx: Math.cos(a), vy: Math.sin(a), born: performance.now() });
+}
+
+function drawTorpedo(t) {
+  const r = 9;
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(t.x, t.y, 0, t.x, t.y, r * 2.2);
+  g.addColorStop(0, 'rgba(255,255,250,0.95)');   // white-hot core
+  g.addColorStop(0.25, 'rgba(255,210,120,0.90)'); // orange
+  g.addColorStop(0.60, 'rgba(255,90,40,0.55)');   // red
+  g.addColorStop(1, 'rgba(255,30,0,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(t.x, t.y, r * 2.2, 0, 7); ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+// Has (x,y) crossed an event horizon? (hoisted)
+function consumed(x, y) {
+  for (let v = 0; v < blackHoles.length; v++) {
+    const bh = blackHoles[v];
+    const dx = x - bh.x, dy = y - bh.y;
+    if (dx * dx + dy * dy < bh.radius * bh.radius) return true;
+  }
+  return false;
+}
+
 function step() {
+  const now = performance.now();
   if (!state.paused) state.z += 0.0015 * state.speed;
 
-  // mouse velocity (smoothed) for push interaction
+  // swipe velocity for push interaction
   mouse.vx = mouse.x - mouse.px; mouse.vy = mouse.y - mouse.py;
   mouse.px = mouse.x; mouse.py = mouse.y;
+
+  // advance black-hole lifecycles, drop dead ones
+  for (let v = blackHoles.length - 1; v >= 0; v--) {
+    updateBlackHole(blackHoles[v], now);
+    if (blackHoles[v].dead) blackHoles.splice(v, 1);
+  }
 
   // fade previous frame to make trails
   paintBg(1 - state.fade);
@@ -292,42 +419,12 @@ function step() {
   ctx.lineWidth = 1.1;
   ctx.lineCap = 'round';
 
-  const s = state.scale;
+  const sp = state.speed * 1.4;
   for (let i = 0; i < particles.length; i++) {
     const pt = particles[i];
+    fieldForce(pt.x, pt.y, _f);
+    const nx = pt.x + _f.vx * sp, ny = pt.y + _f.vy * sp;
 
-    // base flow angle from 3D noise (z = time → field evolves)
-    const angle = Perlin.noise(pt.x * s, pt.y * s, state.z) * Math.PI * 2.2;
-    let vx = Math.cos(angle), vy = Math.sin(angle);
-
-    // mouse push: particles near cursor get shoved by its motion
-    if (mouse.active) {
-      const dx = pt.x - mouse.x, dy = pt.y - mouse.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < 22000) {
-        const f = (1 - d2 / 22000) * 0.06;
-        vx += mouse.vx * f; vy += mouse.vy * f;
-      }
-    }
-
-    // vortices: clicks spawn swirling attractors
-    for (let v = 0; v < vortices.length; v++) {
-      const vo = vortices[v];
-      const dx = pt.x - vo.x, dy = pt.y - vo.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < 90000) {
-        const d = Math.sqrt(d2) + 0.001;
-        const f = (1 - d / 300) * vo.strength * vo.life;
-        // perpendicular = swirl, inward = pull
-        vx += (-dy / d) * f * 1.4 + (-dx / d) * f * 0.25;
-        vy += (dx / d) * f * 1.4 + (-dy / d) * f * 0.25;
-      }
-    }
-
-    const sp = state.speed * 1.4;
-    const nx = pt.x + vx * sp, ny = pt.y + vy * sp;
-
-    // colour by life
     ctx.strokeStyle = state.gradient[(pt.life * 255) | 0];
     ctx.beginPath();
     ctx.moveTo(pt.x, pt.y);
@@ -337,17 +434,32 @@ function step() {
     pt.x = nx; pt.y = ny;
     pt.life -= pt.decay;
 
-    // respawn when dead or off-screen
-    if (pt.life <= 0 || pt.x < -10 || pt.x > W + 10 || pt.y < -10 || pt.y > H + 10) {
+    if (pt.life <= 0 || pt.x < -10 || pt.x > W + 10 || pt.y < -10 || pt.y > H + 10 || consumed(pt.x, pt.y)) {
       particles[i] = spawnParticle();
     }
   }
 
-  // age vortices
-  for (let v = vortices.length - 1; v >= 0; v--) {
-    vortices[v].life -= 0.006;
-    if (vortices[v].life <= 0) vortices.splice(v, 1);
+  // photon torpedoes — same motion rules, but fast, bright and infrequent
+  if (!state.paused && now >= nextTorpedo) {
+    launchTorpedo();
+    nextTorpedo = now + 3500 + Math.random() * 5000;
   }
+  const tsp = state.speed * 2.4; // projectile pace
+  for (let i = torpedoes.length - 1; i >= 0; i--) {
+    const t = torpedoes[i];
+    fieldForce(t.x, t.y, _f);
+    // ease the field's steering into the existing heading so it streaks
+    t.vx += (_f.vx - t.vx) * 0.18;
+    t.vy += (_f.vy - t.vy) * 0.18;
+    t.x += t.vx * tsp; t.y += t.vy * tsp;
+    drawTorpedo(t);
+    if ((now - t.born) > 14000 || t.x < -40 || t.x > W + 40 || t.y < -40 || t.y > H + 40 || consumed(t.x, t.y)) {
+      torpedoes.splice(i, 1);
+    }
+  }
+
+  // black holes render on top of everything
+  for (let v = 0; v < blackHoles.length; v++) drawBlackHole(blackHoles[v]);
 }
 
 function loop() {
@@ -362,7 +474,7 @@ window.addEventListener('pointermove', e => {
 window.addEventListener('pointerleave', () => { mouse.active = false; });
 window.addEventListener('pointerdown', e => {
   if (e.target.closest('#ui')) return;
-  vortices.push({ x: e.clientX, y: e.clientY, life: 1, strength: 0.5 });
+  blackHoles.push({ x: e.clientX, y: e.clientY, born: performance.now() });
 });
 
 window.addEventListener('keydown', e => {
@@ -401,7 +513,7 @@ $('save').addEventListener('click', () => {
 
 function reseed() {
   Perlin.seed((Math.random() * 1e9) | 0);
-  vortices.length = 0;
+  blackHoles.length = 0; torpedoes.length = 0;
   paintBg(1);
   rebuildParticles();
 }
@@ -427,7 +539,7 @@ PALETTES.forEach((pal, i) => {
 // touch devices: swap the hint to gesture wording and add a two-finger
 // tap to toggle the panel (no keyboard available)
 if (window.matchMedia('(pointer: coarse)').matches) {
-  $('hint').innerHTML = '<b>Drag</b> to push particles · <b>Tap</b> for a vortex · <b>Two-finger tap</b> hides panel';
+  $('hint').innerHTML = '<b>Drag</b> to push particles · <b>Tap</b> for a black hole · <b>Two-finger tap</b> hides panel';
   window.addEventListener('touchstart', e => {
     if (e.touches.length >= 2 && !e.target.closest('#ui')) {
       document.getElementById('ui').classList.toggle('hidden');
