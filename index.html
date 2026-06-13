@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Flowfield · generative art toy</title>
+<style>
+  :root {
+    --ui-bg: rgba(18, 18, 26, 0.72);
+    --ui-border: rgba(255, 255, 255, 0.08);
+    --ui-fg: rgba(235, 235, 245, 0.92);
+    --ui-dim: rgba(235, 235, 245, 0.45);
+    --accent: #8b9cff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: #05050a; -webkit-tap-highlight-color: transparent; }
+  canvas { display: block; position: fixed; inset: 0; touch-action: none; }
+  /* leave room for the iOS home indicator / notch */
+  #ui { top: max(16px, env(safe-area-inset-top)); }
+
+  #ui {
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    z-index: 10;
+    background: var(--ui-bg);
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    border: 1px solid var(--ui-border);
+    border-radius: 16px;
+    padding: 16px 18px;
+    width: 248px;
+    color: var(--ui-fg);
+    font: 13px/1.45 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    user-select: none;
+    transition: opacity .35s ease, transform .35s ease;
+  }
+  #ui.hidden { opacity: 0; transform: translateX(-12px); pointer-events: none; }
+
+  #ui h1 {
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: .2px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 2px;
+  }
+  #ui .dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 10px var(--accent);
+    animation: pulse 2.4s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+  #ui .sub { color: var(--ui-dim); font-size: 11px; margin-bottom: 14px; }
+
+  .row { margin-bottom: 13px; }
+  .row label {
+    display: flex; justify-content: space-between;
+    font-size: 11px; color: var(--ui-dim);
+    margin-bottom: 6px; text-transform: uppercase; letter-spacing: .6px;
+  }
+  .row label span { color: var(--ui-fg); font-variant-numeric: tabular-nums; }
+
+  input[type=range] {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 4px; border-radius: 4px;
+    background: rgba(255,255,255,0.12); outline: none;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 15px; height: 15px; border-radius: 50%;
+    background: var(--accent); cursor: pointer;
+    box-shadow: 0 0 0 3px rgba(139,156,255,0.18);
+    transition: box-shadow .15s;
+  }
+  input[type=range]::-webkit-slider-thumb:hover { box-shadow: 0 0 0 5px rgba(139,156,255,0.25); }
+  input[type=range]::-moz-range-thumb {
+    width: 15px; height: 15px; border: none; border-radius: 50%;
+    background: var(--accent); cursor: pointer;
+  }
+
+  .palettes { display: flex; gap: 7px; flex-wrap: wrap; }
+  .swatch {
+    width: 34px; height: 22px; border-radius: 7px; cursor: pointer;
+    border: 2px solid transparent; transition: transform .12s, border-color .12s;
+  }
+  .swatch:hover { transform: translateY(-2px); }
+  .swatch.active { border-color: var(--ui-fg); }
+
+  .btns { display: flex; gap: 8px; margin-top: 4px; }
+  button {
+    flex: 1; cursor: pointer;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid var(--ui-border);
+    color: var(--ui-fg);
+    border-radius: 9px; padding: 8px 6px;
+    font: inherit; font-size: 12px;
+    transition: background .15s, transform .08s;
+  }
+  button:hover { background: rgba(255,255,255,0.12); }
+  button:active { transform: scale(.96); }
+
+  .hint {
+    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    z-index: 10; color: var(--ui-dim);
+    font: 11px ui-sans-serif, -apple-system, sans-serif;
+    letter-spacing: .4px; pointer-events: none;
+    text-shadow: 0 1px 4px rgba(0,0,0,.6);
+  }
+  .hint b { color: var(--ui-fg); font-weight: 600; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="ui">
+  <h1><span class="dot"></span>Flowfield</h1>
+  <div class="sub">Perlin-noise generative art</div>
+
+  <div class="row">
+    <label>Particles <span id="vCount">1400</span></label>
+    <input id="count" type="range" min="200" max="4000" step="100" value="1400" />
+  </div>
+  <div class="row">
+    <label>Speed <span id="vSpeed">1.2</span></label>
+    <input id="speed" type="range" min="0.2" max="4" step="0.1" value="1.2" />
+  </div>
+  <div class="row">
+    <label>Flow scale <span id="vScale">0.0030</span></label>
+    <input id="scale" type="range" min="5" max="60" step="1" value="30" />
+  </div>
+  <div class="row">
+    <label>Trail length <span id="vFade">96%</span></label>
+    <input id="fade" type="range" min="80" max="99" step="1" value="96" />
+  </div>
+  <div class="row">
+    <label>Palette</label>
+    <div class="palettes" id="palettes"></div>
+  </div>
+  <div class="btns">
+    <button id="reseed">↻ Reseed</button>
+    <button id="save">⤓ Save PNG</button>
+  </div>
+</div>
+
+<div class="hint" id="hint">
+  <b>Move</b> to push particles · <b>Click</b> for a vortex · <b>H</b> hides panel · <b>Space</b> pauses
+</div>
+
+<script>
+/* ------------------------------------------------------------------ *
+ * Flowfield — an interactive Perlin-noise particle system.
+ * Single file, no dependencies. Particles ride a slowly-evolving
+ * vector field; the mouse perturbs it and clicks spawn vortices.
+ * ------------------------------------------------------------------ */
+
+// --- Minimal 3D Perlin/simplex-ish value noise --------------------
+// Classic Perlin gradient noise (Ken Perlin's improved-noise port).
+const Perlin = (() => {
+  const p = new Uint8Array(512);
+  const perm = new Uint8Array(256);
+  function seed(s) {
+    for (let i = 0; i < 256; i++) perm[i] = i;
+    // xorshift shuffle so reseeding gives a fresh field
+    let x = (s | 0) || 1;
+    for (let i = 255; i > 0; i--) {
+      x ^= x << 13; x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+      const j = x % (i + 1);
+      const t = perm[i]; perm[i] = perm[j]; perm[j] = t;
+    }
+    for (let i = 0; i < 512; i++) p[i] = perm[i & 255];
+  }
+  const fade = t => t * t * t * (t * (t * 6 - 15) + 10);
+  const lerp = (a, b, t) => a + t * (b - a);
+  function grad(h, x, y, z) {
+    h &= 15;
+    const u = h < 8 ? x : y;
+    const v = h < 4 ? y : (h === 12 || h === 14 ? x : z);
+    return ((h & 1) === 0 ? u : -u) + ((h & 2) === 0 ? v : -v);
+  }
+  function noise(x, y, z) {
+    const X = Math.floor(x) & 255, Y = Math.floor(y) & 255, Z = Math.floor(z) & 255;
+    x -= Math.floor(x); y -= Math.floor(y); z -= Math.floor(z);
+    const u = fade(x), v = fade(y), w = fade(z);
+    const A = p[X] + Y, AA = p[A] + Z, AB = p[A + 1] + Z;
+    const B = p[X + 1] + Y, BA = p[B] + Z, BB = p[B + 1] + Z;
+    return lerp(
+      lerp(
+        lerp(grad(p[AA], x, y, z), grad(p[BA], x - 1, y, z), u),
+        lerp(grad(p[AB], x, y - 1, z), grad(p[BB], x - 1, y - 1, z), u), v),
+      lerp(
+        lerp(grad(p[AA + 1], x, y, z - 1), grad(p[BA + 1], x - 1, y, z - 1), u),
+        lerp(grad(p[AB + 1], x, y - 1, z - 1), grad(p[BB + 1], x - 1, y - 1, z - 1), u), v),
+      w);
+  }
+  seed(Date.now());
+  return { noise, seed };
+})();
+
+// --- Palettes: hue ranges sampled along particle lifetime ---------
+const PALETTES = [
+  { name: 'aurora',  bg: '#05050a', stops: ['#1bd6c7', '#5b8def', '#a06bff', '#ff6ad5'] },
+  { name: 'ember',   bg: '#0a0503', stops: ['#ffe66d', '#ff9f45', '#ff5e3a', '#c1121f'] },
+  { name: 'mono',    bg: '#0a0a0c', stops: ['#ffffff', '#bcbccc', '#7a7a8c', '#3a3a48'] },
+  { name: 'reef',    bg: '#03070a', stops: ['#06d6a0', '#1b9aaa', '#3a86ff', '#8338ec'] },
+  { name: 'bloom',   bg: '#0a040a', stops: ['#ffd6e8', '#ff8fab', '#c77dff', '#7b2cbf'] },
+];
+
+function hexToRgb(h) {
+  const n = parseInt(h.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+// Build a 256-entry lookup gradient from a palette's stops.
+function buildGradient(stops) {
+  const cols = stops.map(hexToRgb);
+  const lut = new Array(256);
+  const seg = (cols.length - 1);
+  for (let i = 0; i < 256; i++) {
+    const t = (i / 255) * seg;
+    const idx = Math.min(seg - 1, Math.floor(t));
+    const f = t - idx;
+    const a = cols[idx], b = cols[idx + 1];
+    lut[i] = `rgb(${Math.round(a[0] + (b[0] - a[0]) * f)},${Math.round(a[1] + (b[1] - a[1]) * f)},${Math.round(a[2] + (b[2] - a[2]) * f)})`;
+  }
+  return lut;
+}
+
+// --- Canvas + state ----------------------------------------------
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', { alpha: false });
+let W, H, DPR;
+
+const state = {
+  count: 1400,
+  speed: 1.2,
+  scale: 0.0030,
+  fade: 0.96,
+  paletteIdx: 0,
+  gradient: buildGradient(PALETTES[0].stops),
+  bg: PALETTES[0].bg,
+  paused: false,
+  z: 0,
+};
+
+let particles = [];
+const mouse = { x: -9999, y: -9999, active: false, vx: 0, vy: 0, px: 0, py: 0 };
+const vortices = []; // {x,y,life,strength}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  paintBg(1);
+}
+
+function paintBg(alpha) {
+  ctx.fillStyle = state.bg;
+  ctx.globalAlpha = alpha;
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = 1;
+}
+
+function spawnParticle() {
+  return {
+    x: Math.random() * W,
+    y: Math.random() * H,
+    life: Math.random(),           // 0..1, drives colour
+    decay: 0.0009 + Math.random() * 0.0016,
+  };
+}
+
+function rebuildParticles() {
+  particles = new Array(state.count);
+  for (let i = 0; i < state.count; i++) particles[i] = spawnParticle();
+}
+
+// --- Simulation step ---------------------------------------------
+function step() {
+  if (!state.paused) state.z += 0.0015 * state.speed;
+
+  // mouse velocity (smoothed) for push interaction
+  mouse.vx = mouse.x - mouse.px; mouse.vy = mouse.y - mouse.py;
+  mouse.px = mouse.x; mouse.py = mouse.y;
+
+  // fade previous frame to make trails
+  paintBg(1 - state.fade);
+
+  ctx.lineWidth = 1.1;
+  ctx.lineCap = 'round';
+
+  const s = state.scale;
+  for (let i = 0; i < particles.length; i++) {
+    const pt = particles[i];
+
+    // base flow angle from 3D noise (z = time → field evolves)
+    const angle = Perlin.noise(pt.x * s, pt.y * s, state.z) * Math.PI * 2.2;
+    let vx = Math.cos(angle), vy = Math.sin(angle);
+
+    // mouse push: particles near cursor get shoved by its motion
+    if (mouse.active) {
+      const dx = pt.x - mouse.x, dy = pt.y - mouse.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 22000) {
+        const f = (1 - d2 / 22000) * 0.06;
+        vx += mouse.vx * f; vy += mouse.vy * f;
+      }
+    }
+
+    // vortices: clicks spawn swirling attractors
+    for (let v = 0; v < vortices.length; v++) {
+      const vo = vortices[v];
+      const dx = pt.x - vo.x, dy = pt.y - vo.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 90000) {
+        const d = Math.sqrt(d2) + 0.001;
+        const f = (1 - d / 300) * vo.strength * vo.life;
+        // perpendicular = swirl, inward = pull
+        vx += (-dy / d) * f * 1.4 + (-dx / d) * f * 0.25;
+        vy += (dx / d) * f * 1.4 + (-dy / d) * f * 0.25;
+      }
+    }
+
+    const sp = state.speed * 1.4;
+    const nx = pt.x + vx * sp, ny = pt.y + vy * sp;
+
+    // colour by life
+    ctx.strokeStyle = state.gradient[(pt.life * 255) | 0];
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y);
+    ctx.lineTo(nx, ny);
+    ctx.stroke();
+
+    pt.x = nx; pt.y = ny;
+    pt.life -= pt.decay;
+
+    // respawn when dead or off-screen
+    if (pt.life <= 0 || pt.x < -10 || pt.x > W + 10 || pt.y < -10 || pt.y > H + 10) {
+      particles[i] = spawnParticle();
+    }
+  }
+
+  // age vortices
+  for (let v = vortices.length - 1; v >= 0; v--) {
+    vortices[v].life -= 0.006;
+    if (vortices[v].life <= 0) vortices.splice(v, 1);
+  }
+}
+
+function loop() {
+  step();
+  requestAnimationFrame(loop);
+}
+
+// --- Interaction --------------------------------------------------
+window.addEventListener('pointermove', e => {
+  mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
+});
+window.addEventListener('pointerleave', () => { mouse.active = false; });
+window.addEventListener('pointerdown', e => {
+  if (e.target.closest('#ui')) return;
+  vortices.push({ x: e.clientX, y: e.clientY, life: 1, strength: 0.5 });
+});
+
+window.addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') document.getElementById('ui').classList.toggle('hidden');
+  if (e.code === 'Space') { e.preventDefault(); state.paused = !state.paused; }
+});
+
+window.addEventListener('resize', resize);
+
+// --- UI wiring ----------------------------------------------------
+const $ = id => document.getElementById(id);
+
+$('count').addEventListener('input', e => {
+  state.count = +e.target.value; $('vCount').textContent = state.count;
+  rebuildParticles();
+});
+$('speed').addEventListener('input', e => {
+  state.speed = +e.target.value; $('vSpeed').textContent = state.speed.toFixed(1);
+});
+$('scale').addEventListener('input', e => {
+  // slider 5..60 → field scale 0.0005..0.006 (inverse feel: higher = tighter)
+  state.scale = (+e.target.value) / 10000;
+  $('vScale').textContent = state.scale.toFixed(4);
+});
+$('fade').addEventListener('input', e => {
+  state.fade = (+e.target.value) / 100;
+  $('vFade').textContent = e.target.value + '%';
+});
+$('reseed').addEventListener('click', reseed);
+$('save').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.download = 'flowfield-' + Date.now() + '.png';
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+});
+
+function reseed() {
+  Perlin.seed((Math.random() * 1e9) | 0);
+  vortices.length = 0;
+  paintBg(1);
+  rebuildParticles();
+}
+
+// palette swatches
+const palWrap = $('palettes');
+PALETTES.forEach((pal, i) => {
+  const sw = document.createElement('div');
+  sw.className = 'swatch' + (i === 0 ? ' active' : '');
+  sw.style.background = `linear-gradient(90deg, ${pal.stops.join(',')})`;
+  sw.title = pal.name;
+  sw.addEventListener('click', () => {
+    state.paletteIdx = i;
+    state.gradient = buildGradient(pal.stops);
+    state.bg = pal.bg;
+    document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+    sw.classList.add('active');
+    paintBg(1);
+  });
+  palWrap.appendChild(sw);
+});
+
+// touch devices: swap the hint to gesture wording and add a two-finger
+// tap to toggle the panel (no keyboard available)
+if (window.matchMedia('(pointer: coarse)').matches) {
+  $('hint').innerHTML = '<b>Drag</b> to push particles · <b>Tap</b> for a vortex · <b>Two-finger tap</b> hides panel';
+  window.addEventListener('touchstart', e => {
+    if (e.touches.length >= 2 && !e.target.closest('#ui')) {
+      document.getElementById('ui').classList.toggle('hidden');
+    }
+  }, { passive: true });
+}
+
+// --- Go -----------------------------------------------------------
+resize();
+rebuildParticles();
+loop();
+</script>
+</body>
+</html>
